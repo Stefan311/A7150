@@ -1,0 +1,547 @@
+
+BUF_BASE    equ $ff
+BUF_IN      equ $ffb0
+BUF_OUT_L   equ $ffb1
+BUF_OUT_H   equ $ffb2
+DEB_FLAGS   equ $ffb3 ; Bit0: Kommando run, Bit1: cancel
+SIO_A_DATA  equ $08
+SIO_A_CTRL  equ $09
+U82720CMD   equ $f0
+U82720PARAM equ $f1
+U82720STATE equ $f1
+U82720READ  equ $f0
+
+IRQ_VECTOR  equ $17e8
+
+            org     $f800
+
+; ********* Setup *******************
+Setup:      ld      hl, ISR_Sent        ; ISR's installieren
+            ld      (IRQ_VECTOR),hl
+            ld      hl, ISR_Rcvt
+            ld      (IRQ_VECTOR+2),hl
+            ld      (IRQ_VECTOR+4),hl
+            ld      (IRQ_VECTOR+6),hl
+            ld      a,0                 ; Variablen initialisieren
+            ld      (BUF_OUT_L),a
+            ld      (BUF_OUT_H),a
+            ld      (DEB_FLAGS),a
+            ld      a,$c0
+            ld      (BUF_IN),a
+            ld      hl, SIO_Init        ; SIO initialisieren
+            ld      c, SIO_A_CTRL
+            ld      b, 8
+            otir
+            ld      hl, Init_Text       ; Startmeldung ausgeben
+            call    PrintStr
+            rst     0
+
+SIO_Init:   db      4
+            db      $44
+            db      1
+            db      $1e
+            db      3
+            db      $c1
+            db      5
+            db      $68
+Init_Text:  db      13,10,'KGS-Debugger V0.0.1',13,10,'>',0
+
+
+; ********* ISR wenn Zeichen gesendet ist ************
+ISR_Sent:   push    af
+            push    hl
+            call    SIO_Send            ; neues Zeichen von FIFO in SIO fuellen
+            pop     hl
+            pop     af
+            ei
+            reti
+
+; ********* ISR wenn Zeichen empfangen wird ***********
+ISR_Rcvt:   push    af
+            push    hl
+            push    bc
+            push    de
+            push    ix
+ISR_RcvtI:  in      a,(SIO_A_CTRL)      ; Zeichen in Z80-SIO?
+            and     a,1
+            jr      z,ISR_RcvtE         ; kein Zeichen im Buffer
+            in      a,(SIO_A_DATA)      ; Zeichen laden
+            cp      a,$1b               ; Escape?
+            jr      nz,ISR_Rcvt1
+            ld      hl,DEB_FLAGS
+            bit     0,(hl)              ; Laeuft der Debugger?
+            jr      z,ISR_RcvtI         ; Nein, dann ESC ignorieren
+            set     1,(hl)              ; Stop-Flagg setzen
+            jr      ISR_RcvtI
+ISR_Rcvt1:  ld      hl,DEB_FLAGS
+            bit     0,(hl)              ; Laeuft der Debugger?
+            jr      nz,ISR_RcvtI        ; Ja, dann alle anderen Zeichen ignorieren
+            cp      a,$0d               ; Zeilenende?
+            jr      nz,ISR_Rcvt2        ; Zeile / Kommando verarbeiten
+            ld      a,(BUF_IN)          ; Cursor laden
+            ld      l,a                 ; Low-Teil Buffer-Adresse
+            ld      h,BUF_BASE          ; High-Teil Buffer-Adresse
+            ld      (hl),0              ; String abschliessen
+            ld      hl,ISR_RcvtC        ; Debugger-Ende als ret auf Stack packen
+            push    hl
+            ld      hl,Command          ; Debugger-Start als ret auf Stack packen
+            push    hl
+            ld      a,1                 ; Debugger-Lauf-Flagg setzen
+            ld      (DEB_FLAGS),a
+            ei
+            reti                        ; Interrupt-Context beenden
+ISR_RcvtC:  xor     a,a                 ; Flaggs zuruecksetzen
+            ld      (DEB_FLAGS),a
+            pop     ix                  ; Gespeicherte Register vom ISR.
+            pop     de
+            pop     bc
+            pop     hl
+            pop     af
+            ret                         ; hier geht es zu dem Programm zurueck, welches das originale ISR unterbrochen hat
+ISR_Rcvt2:  cp      a,$7f               ; Backspace?
+            jr      z,ISR_Rcvt3         ; ja
+            cp      a,$08
+            jr      nz,ISR_Rcvt4        ; Nein
+ISR_Rcvt3:  ld      a,(BUF_IN)          ; Offset Buffer / Cursor
+            cp      a,$c0               ; Zeilenanfang?
+            jr      z,ISR_RcvtI         ; Ja, dann Backspace ignorieren
+            dec     a
+            ld      (BUF_IN),a          ; Ansonsten Cursor eins zurueck
+            ld      b,8                 ; Zeichen in Terminal loeschen
+            call    Send_BuffI
+            ld      b,32
+            call    Send_BuffI
+            ld      b,8
+            call    Send_BuffI
+            jr      ISR_RcvtI           ; Naechstes Zeichen aus dem Buffer
+ISR_Rcvt4:  ld      b,a                 ; Echo an Terminal loeschen
+            call    Send_BuffI
+            ld      a,(BUF_IN)          ; Cursor laden
+            ld      l,a                 ; Low-Teil Buffer-Adresse
+            ld      a,b                 ; Zeichen von SIO
+            ld      h,BUF_BASE          ; High-Teil Buffer-Adresse
+            ld      (hl),a              ; Zeichen speichern
+            ld      a,l                 ; Zeichen von SIO
+            inc     a                   ; Cursor eins weiter
+            jr      z,ISR_RcvtI         ; War das ein Uebertrag? Buffer voll = Zeichen ignorieren
+            ld      (BUF_IN),a          ; Cursor speichern
+            jr      ISR_RcvtI           ; Noch ein Zeichen
+ISR_RcvtE:  pop     ix                  ; ISR regulaeres Ende
+            pop     de
+            pop     bc
+            pop     hl
+            pop     af
+            ei
+            reti
+
+
+; ********* String (HL) ausgeben, aendert A,B,HL *********
+PrintStr:   ld      a,(hl)
+            ld      b,a
+            or      a,a
+            ret     z
+            call    Send_Buff
+            inc     hl
+            jr      PrintStr
+
+
+; ********* HEX-Byte (A) ausgeben, aendert A,B,HL ************
+PrintHexB:  push    af
+            rra
+            rra
+            rra
+            rra
+            call    Nibble_out
+            pop     af
+Nibble_out: and     a,$0f
+            or      a,$30
+            cp      a,$3a
+            jr      c,Nibble_o1
+            add     a,7
+Nibble_o1:  ld      b,a
+
+
+; ********* Zeichen (B) in SIO Sendbuffer setzen, aendert A *****
+Send_Buff:  push    hl
+            di
+            call    Send_BuffI
+            pop     hl
+            ei
+            ret
+
+
+; ********* Zeichen (B) in SIO Sendebuffer setzen, ISR-Variante *******
+Send_BuffI: ld      a,(BUF_OUT_H)
+            ld      h,a
+            ld      a,(BUF_OUT_L)
+            ld      l,a
+            inc     a
+            cp      a,$b0
+            jr      nz,Send_Buff1
+            xor     a,a
+Send_Buff1: cp      a,h                     ; SIO-FIFO voll?
+            jr      nz,Send_Buff2
+            call    SIO_Send                ; von FIFO zu SIO, sobald moeglich
+            jr      Send_BuffI              ; Wiederholen, bus Platz im FIFO ist
+Send_Buff2: ld      h,BUF_BASE
+            ld      (hl),b                  ; FIFO fuellen
+            ld      (BUF_OUT_L),a
+SIO_Send:   in      a,(SIO_A_CTRL)
+            and     a,4                     ; SIO-Sendebuffer leer?
+            ret     z                       ; wenn nicht, dann Ende
+            ld      a,(BUF_OUT_H)           ; Testen, ob etwas im FIFO ist
+            ld      l,a
+            ld      a,(BUF_OUT_L)
+            xor     a,l
+            jr      z,SIO_Send2             ; Wenn FIFO leer ist
+            ld      h,BUF_BASE              ; Zeichen aus FIFO holen
+            ld      a,l
+            inc     a
+            cp      a,$b0
+            jr      nz,SIO_Send1
+            xor     a,a
+SIO_Send1:  ld      (BUF_OUT_H),a
+            ld      a,(hl)
+            out     (SIO_A_DATA),a          ; Zeichen in SIO schreiben
+            ret
+SIO_Send2:  ld      a,$28                   ; Wiederholung des interrupts blocken
+            out     (SIO_A_CTRL),a
+            ret
+
+
+; ********* Leerzeichen ueberspringen, aendert A,HL *************
+SkipSpace:  ld      a,(hl)
+            or      a,a
+            scf
+            ret     z
+            cp      a,32
+            ret     nz
+            inc     hl
+            jr      SkipSpace
+
+
+; ********* Prueft auf Parameter-Ende, aendert A *************
+TestEnd:    ld      a,(hl)
+            or      a,a
+            ret     z
+            cp      a,32
+            ret
+
+
+; ********* Buchstabe im String in Kommando umwandeln, aendert A,HL *******
+GetCmd:     call    SkipSpace
+            inc     hl
+            ret     c
+GetCmd1:    sub     a,65
+            ret     c
+            cp      a,26
+            ccf
+            ret     nc
+            sub     a,32
+            ret     c
+            cp      a,26
+            ccf
+            ret
+
+
+; ********* Hex-Zeichen aus String holen, aendert A *******************
+GetHexNib:  ld      a,(hl)
+            sub     a,48
+            ret     c
+            cp      a,10
+            ccf
+            ret     nc
+            sub     a,7
+            ret     c
+            cp      a,16
+            ccf
+            ret     nc
+            sub     a,32
+            ret     c
+            cp      a,16
+            ccf
+            ret
+
+
+; ********* Hex-Byte aus String holen, aendert A,B,DE,HL ***********
+GetHexByte: ld      b,2
+            jr      GetHexW0
+
+GetHexWord: ld      b,4
+GetHexW0:   call    SkipSpace
+            ret     c
+            ld      de,0
+GetHexW1:   call    GetHexNib
+            ret     c
+            sla     e
+            rl      d
+            sla     e
+            rl      d
+            sla     e
+            rl      d
+            sla     e
+            rl      d
+            or      a,e
+            ld      e,a
+            inc     hl
+            call    TestEnd
+            ret     z
+            djnz    GetHexW1
+            scf
+            ret
+
+
+; ********* Kommando-Handler ***********
+Command:    ld      l,$c0
+            ld      h,BUF_BASE
+            call    GetCmd
+            cp      a,'d'-'a'
+            jp      z,CmdD
+            cp      a,'e'-'a'
+            jr      z,CmdE
+            cp      a,'f'-'a'
+            jr      z,CmdF
+            cp      a,'i'-'a'
+            jp      z,CmdI
+            cp      a,'o'-'a'
+            jp      z,CmdO
+            cp      a,'s'-'a'
+            jp      z,CmdS
+            cp      a,'g'-'a'
+            jr      z,CmdG
+; weitere Kommandos
+
+            ld      hl,UnkErrText
+            call    PrintStr
+CmdEnd:     ld      hl,ProptText
+            call    PrintStr
+            ld      a,$c0
+            ld      (BUF_IN),a
+            ret
+
+CmdHexErr:  ld      hl,HexErrText
+            call    PrintStr
+            jr      CmdEnd
+
+CmdInter:   ld      hl,InterText
+            call    PrintStr
+            jr      CmdEnd
+
+
+; ********* Kommando: Programm starten ***********
+CmdG:       call    GetHexWord
+            jr      c,CmdHexErr
+            push    de
+            pop     ix
+            call    SkipSpace
+            jr      z,CmdGR
+            call    GetHexByte
+            ld      a,e
+CmdGR:      ld      hl,CmdEnd
+            push    hl
+            jp      (ix)
+
+
+; ********* Kommando: Speicher schreiben *********
+CmdE:       call    GetHexWord
+            jr      c,CmdHexErr
+            push    de
+            pop     ix
+CmdE1:      call    SkipSpace
+            jr      z,CmdEnd
+            call    GetHexByte
+            jr      c,CmdHexErr
+            ld      (ix+0),e
+            inc     ix
+            jr      CmdE1
+
+
+; ********* Kommando: Speicher fuellen ***********
+CmdF:       call    GetHexWord
+            jr      c,CmdHexErr
+            push    de
+            pop     ix
+            call    GetHexWord
+            jr      c,CmdHexErr
+            push    de
+            pop     iy
+            call    GetHexByte
+            jr      c,CmdHexErr
+            push    ix
+            pop     hl
+            push    iy
+            pop     bc
+CmdF1:      ld      a,e
+            ld      (hl),a
+            inc     hl
+            dec     bc
+            ld      a,b
+            or      a,c
+            jr      nz,CmdF1
+            jr      CmdEnd
+
+
+; ********* Kommando: IO input ***********
+CmdI:       ld      b,13
+            call    Send_Buff
+            ld      b,10
+            call    Send_Buff
+            call    GetHexWord
+            jr      c,CmdHexErr
+            ld      b,d
+            ld      c,e
+            in      a,(c)
+            call    PrintHexB
+            jr      CmdEnd
+
+
+; ********* Kommando: IO output **********
+CmdO:       call    GetHexWord
+            jr      c,CmdHexErr
+            push    de
+            pop     bc
+            call    GetHexByte
+            out     (c),e
+            jr      CmdEnd
+
+
+; ********* Kommando: U82720 ansteuern ********
+CmdS:       call    SkipSpace
+            jr      z,CmdEnd
+            cp      a,'!'
+            jr      z,CmdS2
+            cp      a,'?'
+            jr      z,CmdS4
+            call    GetHexByte
+            jr      c,CmdHexErr
+CmdS1:      ld      a,(DEB_FLAGS)
+            and     a,2
+            jr      nz,CmdInter
+            in      a,(U82720STATE)
+            and     a,2
+            jr      nz,CmdS1
+            ld      a,e
+            out     (U82720PARAM),a
+            jr      CmdS
+CmdS2:      inc     hl
+            call    GetHexByte
+            jr      c,CmdHexErr
+CmdS3:      ld      a,(DEB_FLAGS)
+            and     a,2
+            jr      nz,CmdInter
+            in      a,(U82720STATE)
+            and     a,2
+            jr      nz,CmdS3
+            ld      a,e
+            out     (U82720CMD),a
+            jr      CmdS
+CmdS4:      ld      b,13
+            call    Send_Buff
+            ld      b,10
+            call    Send_Buff
+            inc     hl
+CmdS5:      ld      a,(DEB_FLAGS)
+            and     a,2
+            jr      nz,CmdInter
+            in      a,(U82720STATE)
+            and     a,1
+            jr      z,CmdS5
+            in      a,(U82720READ)
+            call    PrintHexB
+            jr      CmdS
+
+
+; ********* Kommando: Speicher Lesen (Dump) *****
+CmdD:       call    GetHexWord
+            jr      c,CmdHexErr
+            push    de
+            call    SkipSpace
+            jr      z,CmdD1
+            call    GetHexWord
+            jr      nc,CmdD2
+CmdD1:      ld      de,$200
+CmdD2:      pop     hl
+CmdD3:      ld      b,13
+            call    Send_Buff
+            ld      b,10
+            call    Send_Buff
+            ld      a,h
+            call    PrintHexB
+            ld      a,l
+            and     a,$f0
+            call    PrintHexB
+            ld      b,':'
+            call    Send_Buff
+            ld      c,0
+            push    hl
+            push    de
+CmdD4:      ld      a,l
+            and     a,$0f
+            cp      a,c
+            jr      nz,CmdD10
+            ld      a,d
+            or      a,e
+            jr      nz,CmdD5
+CmdD10:     ld      b,' '
+            call    Send_Buff
+            call    Send_Buff
+            call    Send_Buff
+            jr      CmdD6
+CmdD5:      ld      a,(hl)
+            call    PrintHexB
+            ld      b,' '
+            call    Send_Buff
+            inc     hl
+            dec     de
+CmdD6:      inc     c
+            ld      a,16
+            cp      a,c
+            jr      nz,CmdD4
+            ld      b,' '
+            call    Send_Buff
+            call    Send_Buff
+            call    Send_Buff
+            pop     de
+            pop     hl
+            ld      c,0
+CmdD7:      ld      a,l
+            and     a,$0f
+            cp      a,c
+            ld      b,' '
+            jr      nz,CmdD8
+            ld      a,d
+            or      a,e
+            jr      z,CmdD8
+            ld      a,(hl)
+            inc     hl
+            dec     de
+            ld      b,'.'
+            cp      a,32
+            jr      c,CmdD8
+            cp      a,127
+            jr      nc,CmdD8
+            ld      b,a
+CmdD8:      call    Send_Buff
+            inc     c
+            ld      a,16
+            cp      a,c
+            jr      nz,CmdD7
+            ld      a,(DEB_FLAGS)
+            and     a,2
+            jr      nz,CmdDE
+            ld      a,d
+            or      a,e
+            jr      nz,CmdD3
+CmdDE:      jr      CmdEnd
+
+
+
+
+HexErrText: db      13,10,'Hex Error',0
+UnkErrText: db      13,10,'?',0
+ProptText:  db      13,10,'>',0
+InterText:  db      13,10,'Unterbrochen',0
+
+            org     $ffff
+            db      $ff
+

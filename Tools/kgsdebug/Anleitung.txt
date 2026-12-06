@@ -1,0 +1,94 @@
+KGS-Debugger
+============
+
+Speichermonitor für KGS-K7070, ansprechbar über Nullmodem an der V24-Schnittstelle der KGS.
+Die Voreinstellung der V24-Schnittstelle ist 9600 Baud, 8 Bit, kein Parity, kein Handshake.
+
+Alle Zahlen sind immer im Hex-Format. Bei Eingaben können führende Nullen weggelassen werden. Zwischen einzelnen Werten müssen Leerzeichen eingefügt werden, es sind auch mehrere Leerzeichen erlaubt. Kommandos und Hex-Zahlen dürfen Groß- und Kleinbuchstaben enthalten.
+Der Debugger wird durch Starten der KGSDEBUG.COM unter DOS oder KGSDEBUG.CMD unter SCP in die KGS geladen und dort gestartet. Der Debugger meldet sich mit einem ">" auf der seriellen Schnittstelle.
+
+Kommandos:
+----------
+D <Startadresse> (Länge)
+Speicherdump in HEX-Zahlen und ASCII-Zeichen. Wird keine Länge angegeben, dann werden 512 Bytes gedumpt. Die Ausgabe kann mit der ESC-Taste abgebrochen werden.
+
+E <Startadresse> <Wert> ...
+Speicher schreiben. Es können auch mehrere Werte hintereinander angegeben werden.
+
+F <Startadresse> <Länge> <Wert>
+Speicher füllen.
+
+I <Portadresse>
+Port einlesen
+
+O <Portadresse> <Wert>
+Port ausgeben
+
+G <Adresse> (Wert)
+Programm starten. Optional kann der Wert des A-Registers als Parameter übergeben werden. Das ausgeführte Programm muss mit RET enden.
+
+S (!)<Wert> ... (?)
+Befehlsfolge an den U82720 des ABG-K7075 senden. Werte, die mit "!" beginnen, werden an den Kommandokanal gesendet, alle anderen Werte werden an den Datenkanal gesendet. Das Fragezeichen "?" löst ein Lesen des Datenkanals aus. Beim Lesen und Schreiben wird darauf gewartet, dass der U82720 die Bereitschaft signalisiert. Das Warten auf den U82720 kann mit der ESC-Taste angebrochen werden.
+
+IO-Adressen
+-----------
+0x00: CTC Kanal 0 --> SIO Kanal A
+0x01: CTC Kanal 1 --> SIO Kanal B
+0x02: CTC Kanal 2 --> CTC Kanal 3
+0x03: CTC Kanal 3 --> nur IRQ
+0x08: SIO Daten Kanal A --> V24, Grafiktablett
+0x09: SIO Control Kanal A --> V24, Grafiktablett
+0x0A: SIO Daten Kanal B --> IFSS, Tastatur
+0x0B: SIO Control Kanal B --> IFSS, Tastatur
+0x10: MMS16 Eingaberegister
+0x11: MMS16 Ausgaberegister
+0x12: MMS16 Statusregister
+0x13: MMS16 Setze Interrupt
+0x14: MMS16 Setze Error
+0x15: Memory Select (Bit 0-3)
+0x16: DIP-Schalter DSEL 0 lesen
+0x17: DIP-Schalter DSEL 1 lesen
+0x20: ABG K7072 Adresscounter Low
+0x21: ABG K7072 Adresscounter High
+0x22: ABG K7072 Funktionsregister
+    Bit 0: GRAF
+    Bit 1: -PALP
+    Bit 2: Sync
+    Bit 3: BLINK
+0x23: ABG K7072 Splitgrenze*2
+0x90: ABG K7075 MMS16 Freigabe XACK
+0xA0: ABG K7075 MMS16 Setze Interrupt 1 (DOS-Tastatur)
+0xB0: ABG K7075 MMS16 Lösche Interrupt 1 (DOS-Tastatur)
+0xC0: ABG K7075 Steuerregister 0
+    Bit 0: Select Bank 2
+    Bit 1: Freigabe Bank 2
+    Bit 2: Freigabe Bank 1
+    Bit 3: frei
+    Bit 4: MASKIR6
+    Bit 5: frei
+    Bit 6: ???
+    Bit 7: MMS16_Mem_enable
+0xD0: ABG K7075 Steuerregister 1
+    Bit 0: BLAT
+    Bit 1: GLAT
+    Bit 2: RLAT
+    Bit 3: ILAT
+    Bit 4: ALTBACK
+    Bit 5: CGAMODE
+    Bit 6: ZGPROG
+    Bit 7: Underline
+0xE0: ABG K7075 Steuerregister 2
+    Bit 0: HRES
+    Bit 1: GRAPH
+    Bit 2: SEL0
+    Bit 3: GRBACK
+    Bit 4: HRES
+    Bit 5: BLINK
+    Bit 6: Zugrverbot
+    Bit 7: DISPENDLYS
+0xF0: ABG K7075 U82720 Steuerport
+0xF1: ABG K7075 U82720 Datenport
+
+
+*Für Rechtschreibfehler keine Haftung.
+
